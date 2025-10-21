@@ -32,6 +32,96 @@ import inspect
 class Cloud(Api):
     """This class contains methods for the managment of Cloud related functionality on the Rubrik cluster."""
 
+    def update_aws_native_account(self, aws_account_name, config, timeout=15):
+        """Update an exsiting AWS account used for EC2 native protection on the Rubrik cluster.
+
+        Arguments:
+            aws_account_name {str} -- The name of the AWS account you wish to update. This is the name that is displayed in the Rubrik UI.
+
+        Keyword Arguments:
+            config {dict} -- The configuration to use to update the AWS account. Full example values can be found in the Rubrik API Playground for the PATCH /aws/account/{id} endpoint
+            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {15})
+
+
+        Returns:
+            dict -- The full API response for `PATCH /aws/account/{id}`.
+        """
+
+        self.function_name = inspect.currentframe().f_code.co_name
+
+        # verify we are on cdm 4.2 or newer, required for cloud native
+        # protection
+        if self.minimum_installed_cdm_version(4.2) is False:
+            raise CDMVersionException(4.2)
+
+        if not isinstance(config, dict):
+            raise InvalidTypeException("The 'config' argument must be a dictionary.")
+
+        self.log("update_aws_native_account: Checking the Rubrik cluster for the AWS Native Account.")
+        account_id = self.object_id(aws_account_name, "aws_native", timeout=timeout)
+
+        self.log("update_aws_native_account: Updating the AWS Native Account.")
+        return self.patch("internal", "/aws/account/{}".format(account_id), config)
+
+    def aws_s3_cloudon(self, archive_name, vpc_id, subnet_id, security_group_id, enable_archive_consolidation=False, timeout=30):
+        """Enable CloudOn for an exsiting AWS S3 archival location.
+
+        Arguments:
+            archive_name {str} -- The name of the archive location used in the Rubrik GUI.
+            vpc_id {str} -- The AWS VPC ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
+            subnet_id {str} -- The AWS Subnet ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
+            security_group_id {str} -- The AWS Security Group ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
+
+        Keyword Arguments:
+            enable_archive_consolidation {bool} - Flag that determines whether archive consolidation is enabled. (default: {False})
+            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {30})
+
+        Returns:
+            str -- No change required. The '`name`' archival location is already configured on the Rubrik cluster.
+            dict -- The full API response for `PATCH /internal/archive/object_store/{id}`.
+        """
+
+        self.function_name = inspect.currentframe().f_code.co_name
+
+        if not isinstance(enable_archive_consolidation, bool):
+            raise InvalidTypeException("The enable_archive_consolidation value must a boolean value (True or False).")
+
+        self.log("aws_s3_cloudon: Searching the Rubrik cluster for archival locations.")
+        archives_on_cluster = self.get('internal', '/archive/object_store', timeout=timeout)
+
+
+        config = {}
+        config['defaultComputeNetworkConfig'] = {}
+        config['defaultComputeNetworkConfig']['subnetId'] = subnet_id
+        config['defaultComputeNetworkConfig']['vNetId'] = vpc_id
+        config['defaultComputeNetworkConfig']['securityGroupId'] = security_group_id
+        config['isConsolidationEnabled'] = enable_archive_consolidation
+
+        for archive in archives_on_cluster['data']:
+            if archive['definition']['objectStoreType'] == 'S3' and archive['definition']['name'] == archive_name:
+                # If present, remove the Cloud On configuration for proper
+                # comparison
+                try:
+                    if archive['definition']['defaultComputeNetworkConfig'] == config['defaultComputeNetworkConfig'] and archive['definition']['isConsolidationEnabled'] == config['isConsolidationEnabled']:
+                        return "No change required. The '{}' archival location is already configured for CloudOn.".format(
+                            archive_name)
+
+                    if archive['definition']['defaultComputeNetworkConfig'] != config['defaultComputeNetworkConfig']:
+                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute network settings.")
+                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
+
+                    if archive['definition']['isConsolidationEnabled'] != config['isConsolidationEnabled']:
+                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute consolidation settings.")
+                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
+
+
+                except KeyError:
+                    self.log("aws_s3_cloudon: Updating the archive location for CloudOn.")
+                    return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
+
+        raise InvalidParameterException(
+            "The Rubrik cluster does not have an archive location named '{}'.".format(archive_name))
+
     def aws_s3_cloudout(self, aws_bucket_name, archive_name='default', aws_region=None, aws_access_key=None, aws_secret_key=None, kms_master_key_id=None, rsa_key=None, storage_class='standard', timeout=180):  # pylint: ignore
         """Add a new AWS S3 archival location to the Rubrik cluster.
 
@@ -236,153 +326,6 @@ class Cloud(Api):
         self.log("update_aws_s3_cloudout: Updating the AWS S3 archive location named {}.".format(current_archive_name))
         return self.patch('internal', '/archive/object_store/{}'.format(archive_id), update_config, timeout)
 
-    def aws_s3_cloudon(self, archive_name, vpc_id, subnet_id, security_group_id, enable_archive_consolidation=False, timeout=30):
-        """Enable CloudOn for an exsiting AWS S3 archival location.
-
-        Arguments:
-            archive_name {str} -- The name of the archive location used in the Rubrik GUI.
-            vpc_id {str} -- The AWS VPC ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
-            subnet_id {str} -- The AWS Subnet ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
-            security_group_id {str} -- The AWS Security Group ID used by Rubrik cluster to launch a temporary Rubrik instance in AWS for instantiation.
-
-        Keyword Arguments:
-            enable_archive_consolidation {bool} - Flag that determines whether archive consolidation is enabled. (default: {False})
-            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {30})
-
-        Returns:
-            str -- No change required. The '`name`' archival location is already configured on the Rubrik cluster.
-            dict -- The full API response for `PATCH /internal/archive/object_store/{id}`.
-        """
-
-        self.function_name = inspect.currentframe().f_code.co_name
-
-        if not isinstance(enable_archive_consolidation, bool):
-            raise InvalidTypeException("The enable_archive_consolidation value must a boolean value (True or False).")
-
-        self.log("aws_s3_cloudon: Searching the Rubrik cluster for archival locations.")
-        archives_on_cluster = self.get('internal', '/archive/object_store', timeout=timeout)
-
-
-        config = {}
-        config['defaultComputeNetworkConfig'] = {}
-        config['defaultComputeNetworkConfig']['subnetId'] = subnet_id
-        config['defaultComputeNetworkConfig']['vNetId'] = vpc_id
-        config['defaultComputeNetworkConfig']['securityGroupId'] = security_group_id
-        config['isConsolidationEnabled'] = enable_archive_consolidation
-
-        for archive in archives_on_cluster['data']:
-            if archive['definition']['objectStoreType'] == 'S3' and archive['definition']['name'] == archive_name:
-                # If present, remove the Cloud On configuration for proper
-                # comparison
-                try:
-                    if archive['definition']['defaultComputeNetworkConfig'] == config['defaultComputeNetworkConfig'] and archive['definition']['isConsolidationEnabled'] == config['isConsolidationEnabled']:
-                        return "No change required. The '{}' archival location is already configured for CloudOn.".format(
-                            archive_name)
-
-                    if archive['definition']['defaultComputeNetworkConfig'] != config['defaultComputeNetworkConfig']:
-                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute network settings.")
-                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
-
-                    if archive['definition']['isConsolidationEnabled'] != config['isConsolidationEnabled']:
-                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute consolidation settings.")
-                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
-
-
-                except KeyError:
-                    self.log("aws_s3_cloudon: Updating the archive location for CloudOn.")
-                    return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
-
-        raise InvalidParameterException(
-            "The Rubrik cluster does not have an archive location named '{}'.".format(archive_name))
-
-    def azure_cloudout(self, container, azure_access_key, storage_account_name, rsa_key, archive_name='default', instance_type='default', timeout=180):  # pylint: ignore
-        """Add a new Azure archival location to the Rubrik cluster.
-
-        Arguments:
-            container {str} -- The name of the Azure storage container you wish to use as an archive. The container name will automatically be lowercased and can not contain any of the following characters: `_\/*?%.:\|<>`.
-            azure_access_key {str} -- The access key for the Azure storage account.
-            storage_account_name {str} -- The name of the Storage Account that the `container` belongs to.
-            rsa_key {str} -- The RSA key that will be used to encrypt the archive data. A key can be generated through `openssl genrsa -out rubrik_encryption_key.pem 2048`.
-
-        Keyword Arguments:
-            archive_name {str} -- The name of the archive location used in the Rubrik GUI. If set to `default`, the following naming convention will be used: "Azure:`container`" (default: {'default'})
-            instance_type {str} -- The Cloud Platform type of the archival location. (default: {'default'}) (choices: {'default', 'china', 'germany', 'government'})
-            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {180})
-
-        Returns:
-            str -- No change required. The '`name`' archival location is already configured on the Rubrik cluster.
-            dict -- The full API response for `POST /internal/archive/object_store`.
-        """
-
-        self.function_name = inspect.currentframe().f_code.co_name
-
-        container = container.lower()
-
-        if re.compile(r'[_\/*?%.:|<>]').findall(container):
-            raise InvalidParameterException(
-                r"The `container` may not contain any of the following characters: _\/*?%.:|<>")
-
-        valid_instance_types = ['default', 'china', 'germany', 'government']
-
-        if instance_type not in valid_instance_types:
-            raise InvalidParameterException('The `instance_type` argument must be one of the following: {}'.format(
-                valid_instance_types))
-
-        if archive_name == 'default':
-            archive_name = 'Azure:{}'.format(container)
-
-        self.log("azure_cloudout: Searching the Rubrik cluster for archival locations.")
-        archives_on_cluster = self.get('internal', '/archive/object_store', timeout=timeout)
-
-        config = {}
-        config['name'] = archive_name
-        config['bucket'] = container
-        config['accessKey'] = storage_account_name
-        config['secretKey'] = azure_access_key
-        config['pemFileContent'] = rsa_key
-        config['objectStoreType'] = 'Azure'
-        if instance_type == 'government':
-            config['endpoint'] = 'core.usgovcloudapi.net'
-        elif instance_type == 'germany':
-            config['endpoint'] = 'core.cloudapi.de'
-        elif instance_type == 'china':
-            config['endpoint'] = 'core.chinacloudapi.cn'
-
-        # Create a new dictionary that includes only the values returned by
-        # archives_on_cluster
-        redacted_archive_definition = {}
-        redacted_archive_definition['objectStoreType'] = 'Azure'
-        redacted_archive_definition['name'] = archive_name
-        redacted_archive_definition['accessKey'] = storage_account_name
-        redacted_archive_definition['bucket'] = container
-        if instance_type == 'government':
-            redacted_archive_definition['endpoint'] = 'core.usgovcloudapi.net'
-        elif instance_type == 'germany':
-            redacted_archive_definition['endpoint'] = 'core.cloudapi.de'
-        elif instance_type == 'china':
-            redacted_archive_definition['endpoint'] = 'core.chinacloudapi.cn'
-
-        for archive in archives_on_cluster['data']:
-            # If present, remove the Cloud On Configuration for comparison
-            archive_definition = archive['definition']
-            for value in ["encryptionType", "defaultComputeNetworkConfig",
-                          "isComputeEnabled", "isConsolidationEnabled", "azureComputeSummary"]:
-                try:
-                    del archive_definition[value]
-                except BaseException:
-                    pass
-
-            if archive_definition == redacted_archive_definition:
-                return "No change required. The '{}' archival location is already configured on the Rubrik cluster.".format(
-                    archive_name)
-
-            if archive_definition['objectStoreType'] == 'Azure' and archive_definition['name'] == archive_name:
-                raise InvalidParameterException("Archival location with name '{}' already exists. Please enter a unique `name`.".format(
-                    archive_name))
-
-        self.log("azure_cloudout: Creating the Azure archive location.")
-        return self.post('internal', '/archive/object_store', config)
-
     def azure_cloudon(self, archive_name, container, storage_account_name, application_id, application_key, tenant_id, region, resource_group, virtual_network_id, subnet_name, security_group_id, timeout=30):  # pylint: ignore
         """Enable CloudOn for an existing Azure archival location.
 
@@ -533,6 +476,94 @@ class Cloud(Api):
         raise InvalidParameterException(
             "The Rubrik cluster does not have an archive location named '{}'.".format(archive_name))
 
+    def azure_cloudout(self, container, azure_access_key, storage_account_name, rsa_key, archive_name='default', instance_type='default', timeout=180):  # pylint: ignore
+        """Add a new Azure archival location to the Rubrik cluster.
+
+        Arguments:
+            container {str} -- The name of the Azure storage container you wish to use as an archive. The container name will automatically be lowercased and can not contain any of the following characters: `_\/*?%.:\|<>`.
+            azure_access_key {str} -- The access key for the Azure storage account.
+            storage_account_name {str} -- The name of the Storage Account that the `container` belongs to.
+            rsa_key {str} -- The RSA key that will be used to encrypt the archive data. A key can be generated through `openssl genrsa -out rubrik_encryption_key.pem 2048`.
+
+        Keyword Arguments:
+            archive_name {str} -- The name of the archive location used in the Rubrik GUI. If set to `default`, the following naming convention will be used: "Azure:`container`" (default: {'default'})
+            instance_type {str} -- The Cloud Platform type of the archival location. (default: {'default'}) (choices: {'default', 'china', 'germany', 'government'})
+            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {180})
+
+        Returns:
+            str -- No change required. The '`name`' archival location is already configured on the Rubrik cluster.
+            dict -- The full API response for `POST /internal/archive/object_store`.
+        """
+
+        self.function_name = inspect.currentframe().f_code.co_name
+
+        container = container.lower()
+
+        if re.compile(r'[_\/*?%.:|<>]').findall(container):
+            raise InvalidParameterException(
+                r"The `container` may not contain any of the following characters: _\/*?%.:|<>")
+
+        valid_instance_types = ['default', 'china', 'germany', 'government']
+
+        if instance_type not in valid_instance_types:
+            raise InvalidParameterException('The `instance_type` argument must be one of the following: {}'.format(
+                valid_instance_types))
+
+        if archive_name == 'default':
+            archive_name = 'Azure:{}'.format(container)
+
+        self.log("azure_cloudout: Searching the Rubrik cluster for archival locations.")
+        archives_on_cluster = self.get('internal', '/archive/object_store', timeout=timeout)
+
+        config = {}
+        config['name'] = archive_name
+        config['bucket'] = container
+        config['accessKey'] = storage_account_name
+        config['secretKey'] = azure_access_key
+        config['pemFileContent'] = rsa_key
+        config['objectStoreType'] = 'Azure'
+        if instance_type == 'government':
+            config['endpoint'] = 'core.usgovcloudapi.net'
+        elif instance_type == 'germany':
+            config['endpoint'] = 'core.cloudapi.de'
+        elif instance_type == 'china':
+            config['endpoint'] = 'core.chinacloudapi.cn'
+
+        # Create a new dictionary that includes only the values returned by
+        # archives_on_cluster
+        redacted_archive_definition = {}
+        redacted_archive_definition['objectStoreType'] = 'Azure'
+        redacted_archive_definition['name'] = archive_name
+        redacted_archive_definition['accessKey'] = storage_account_name
+        redacted_archive_definition['bucket'] = container
+        if instance_type == 'government':
+            redacted_archive_definition['endpoint'] = 'core.usgovcloudapi.net'
+        elif instance_type == 'germany':
+            redacted_archive_definition['endpoint'] = 'core.cloudapi.de'
+        elif instance_type == 'china':
+            redacted_archive_definition['endpoint'] = 'core.chinacloudapi.cn'
+
+        for archive in archives_on_cluster['data']:
+            # If present, remove the Cloud On Configuration for comparison
+            archive_definition = archive['definition']
+            for value in ["encryptionType", "defaultComputeNetworkConfig",
+                          "isComputeEnabled", "isConsolidationEnabled", "azureComputeSummary"]:
+                try:
+                    del archive_definition[value]
+                except BaseException:
+                    pass
+
+            if archive_definition == redacted_archive_definition:
+                return "No change required. The '{}' archival location is already configured on the Rubrik cluster.".format(
+                    archive_name)
+
+            if archive_definition['objectStoreType'] == 'Azure' and archive_definition['name'] == archive_name:
+                raise InvalidParameterException("Archival location with name '{}' already exists. Please enter a unique `name`.".format(
+                    archive_name))
+
+        self.log("azure_cloudout: Creating the Azure archive location.")
+        return self.post('internal', '/archive/object_store', config)
+
     def add_aws_native_account(self, aws_account_name, aws_access_key=None, aws_secret_key=None, aws_regions=None, regional_bolt_network_configs=None, timeout=30):  # pylint: ignore
         """Add a new AWS account to EC2 native protection on the Rubrik cluster.
 
@@ -670,34 +701,3 @@ class Cloud(Api):
         # make the API call, return the result
         self.log("aws_native_account: Creating the cloud native source.")
         return self.post('internal', '/aws/account', config, timeout)
-
-    def update_aws_native_account(self, aws_account_name, config, timeout=15):
-        """Update an exsiting AWS account used for EC2 native protection on the Rubrik cluster.
-
-        Arguments:
-            aws_account_name {str} -- The name of the AWS account you wish to update. This is the name that is displayed in the Rubrik UI.
-
-        Keyword Arguments:
-            config {dict} -- The configuration to use to update the AWS account. Full example values can be found in the Rubrik API Playground for the PATCH /aws/account/{id} endpoint
-            timeout {int} -- The number of seconds to wait to establish a connection the Rubrik cluster before returning a timeout error. (default: {15})
-
-
-        Returns:
-            dict -- The full API response for `PATCH /aws/account/{id}`.
-        """
-
-        self.function_name = inspect.currentframe().f_code.co_name
-
-        # verify we are on cdm 4.2 or newer, required for cloud native
-        # protection
-        if self.minimum_installed_cdm_version(4.2) is False:
-            raise CDMVersionException(4.2)
-
-        if not isinstance(config, dict):
-            raise InvalidTypeException("The 'config' argument must be a dictionary.")
-
-        self.log("update_aws_native_account: Checking the Rubrik cluster for the AWS Native Account.")
-        account_id = self.object_id(aws_account_name, "aws_native", timeout=timeout)
-
-        self.log("update_aws_native_account: Updating the AWS Native Account.")
-        return self.patch("internal", "/aws/account/{}".format(account_id), config)
