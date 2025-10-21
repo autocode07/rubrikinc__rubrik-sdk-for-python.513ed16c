@@ -272,25 +272,7 @@ class Cloud(Api):
 
         for archive in archives_on_cluster['data']:
             if archive['definition']['objectStoreType'] == 'S3' and archive['definition']['name'] == archive_name:
-                # If present, remove the Cloud On configuration for proper
-                # comparison
-                try:
-                    if archive['definition']['defaultComputeNetworkConfig'] == config['defaultComputeNetworkConfig'] and archive['definition']['isConsolidationEnabled'] == config['isConsolidationEnabled']:
-                        return "No change required. The '{}' archival location is already configured for CloudOn.".format(
-                            archive_name)
-
-                    if archive['definition']['defaultComputeNetworkConfig'] != config['defaultComputeNetworkConfig']:
-                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute network settings.")
-                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
-
-                    if archive['definition']['isConsolidationEnabled'] != config['isConsolidationEnabled']:
-                        self.log("aws_s3_cloudon: Updating the archive location Cloud Compute consolidation settings.")
-                        return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
-
-
-                except KeyError:
-                    self.log("aws_s3_cloudon: Updating the archive location for CloudOn.")
-                    return self.patch('internal', "/archive/object_store/{}".format(archive['id']), config, timeout)
+                pass
 
         raise InvalidParameterException(
             "The Rubrik cluster does not have an archive location named '{}'.".format(archive_name))
